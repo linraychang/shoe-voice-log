@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <title>語音銷售記帳</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background-color: #f4f6f8;
+      margin: 0;
+      padding: 16px;
+      color: #333;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .card {
+      background: #fff;
+      width: 100%;
+      max-width: 420px;
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+      box-sizing: border-box;
+    }
+    h2 {
+      margin-top: 0;
+      text-align: center;
+      font-size: 20px;
+      color: #1a73e8;
+    }
+    .status-box {
+      background: #e8f0fe;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 16px;
+      font-size: 16px;
+      min-height: 48px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      color: #1967d2;
+      font-weight: 500;
+    }
+    .fields {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .field-item {
+      background: #f8f9fa;
+      border: 1px solid #dadce0;
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .field-item.full {
+      grid-column: span 2;
+    }
+    .field-label {
+      font-size: 12px;
+      color: #5f6368;
+      margin-bottom: 4px;
+    }
+    .field-value {
+      font-size: 18px;
+      font-weight: bold;
+      color: #202124;
+      min-height: 24px;
+    }
+    .missing {
+      color: #d93025;
+      font-style: italic;
+      font-weight: normal;
+      font-size: 15px;
+    }
+    .btn {
+      width: 100%;
+      padding: 16px;
+      border: none;
+      border-radius: 12px;
+      font-size: 18px;
+      font-weight: bold;
+      cursor: pointer;
+      margin-bottom: 12px;
+      transition: opacity 0.2s;
+    }
+    .btn:active { opacity: 0.8; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background-color: #1a73e8; color: white; }
+    .btn-recording { background-color: #d93025; color: white; animation: pulse 1.2s infinite; }
+    .btn-success { background-color: #1e8e3e; color: white; }
+    .btn-cancel { background-color: #e0e0e0; color: #333; }
+    .row-btns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    @keyframes pulse {
+      0% { transform: scale(1); }
+      50% { transform: scale(1.02); }
+      100% { transform: scale(1); }
+    }
+    .log-text {
+      font-size: 12px;
+      color: #777;
+      margin-top: 8px;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>大將鞋行・語音記帳</h2>
+    <div id="statusBox" class="status-box">點擊下方按鈕開始說話</div>
+
+    <div class="fields">
+      <div class="field-item">
+        <div class="field-label">動作</div>
+        <div id="val-action" class="field-value missing">未填寫</div>
+      </div>
+      <div class="field-item">
+        <div class="field-label">型號</div>
+        <div id="val-model" class="field-value missing">未填寫</div>
+      </div>
+      <div class="field-item">
+        <div class="field-label">顏色</div>
+        <div id="val-color" class="field-value missing">未填寫</div>
+      </div>
+      <div class="field-item">
+        <div class="field-label">尺碼</div>
+        <div id="val-size" class="field-value missing">未填寫</div>
+      </div>
+      <div class="field-item full">
+        <div class="field-label">數量 (雙)</div>
+        <div id="val-qty" class="field-value missing">未填寫</div>
+      </div>
+    </div>
+
+    <button id="btnStart" class="btn btn-primary" onclick="toggleSpeech()">🎤 按一下開始對話 / 補齊</button>
+    
+    <div class="row-btns">
+      <button id="btnForceSave" class="btn btn-success" onclick="forceSave()">✅ 結束並記錄</button>
+      <button id="btnCancel" class="btn btn-cancel" onclick="cancelRecord()">✖ 取消</button>
+    </div>
+
+    <div id="rawLog" class="log-text"></div>
+  </div>
+
+  <script>
+    let currentData = { action: "賣掉", model: null, color: null, size: null, qty: null };
+    let transcriptHistory = [];
+    let isRecognizing = false;
+    let recognition = null;
+
+    // 初始化語音辨識 (Chrome / Android Pixel 支援度極佳)
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.lang = 'zh-TW';
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => {
+        isRecognizing = true;
+        updateButtonState();
+        setStatus("正在聆聽中，請說...");
+      };
+
+      recognition.onresult = (event) => {
+        const text = event.results[0][0].transcript;
+        transcriptHistory.push(text);
+        document.getElementById('rawLog').innerText = "辨識紀錄：" + transcriptHistory.join(" / ");
+        setStatus(`聽到：「${text}」，AI 分析中...`);
+        sendToAI(text);
+      };
+
+      recognition.onerror = (event) => {
+        isRecognizing = false;
+        updateButtonState();
+        setStatus("語音辨識失敗 (" + event.error + ")，請再按一次。");
+      };
+
+      recognition.onend = () => {
+        isRecognizing = false;
+        updateButtonState();
+      };
+    } else {
+      setStatus("此瀏覽器不支援語音辨識，請改用 Chrome 開啟。");
+      document.getElementById('btnStart').disabled = true;
+    }
+
+    function toggleSpeech() {
+      if (!recognition) return;
+      if (isRecognizing) {
+        recognition.stop();
+      } else {
+        recognition.start();
+      }
+    }
+
+    function updateButtonState() {
+      const btn = document.getElementById('btnStart');
+      if (isRecognizing) {
+        btn.className = "btn btn-recording";
+        btn.innerText = "⏹ 停止收音";
+      } else {
+        btn.className = "btn btn-primary";
+        btn.innerText = "🎤 按一下開始對話 / 補齊";
+      }
+    }
+
+    function setStatus(msg) {
+      document.getElementById('statusBox').innerText = msg;
+    }
+
+    function speakText(text) {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'zh-TW';
+        utter.rate = 1.1;
+        window.speechSynthesis.speak(utter);
+      }
+    }
+
+    function renderFields() {
+      const keys = ['action', 'model', 'color', 'size', 'qty'];
+      keys.forEach(k => {
+        const el = document.getElementById(`val-${k}`);
+        if (currentData[k] !== null && currentData[k] !== "") {
+          el.innerText = currentData[k];
+          el.classList.remove('missing');
+        } else {
+          el.innerText = "未填寫";
+          el.classList.add('missing');
+        }
+      });
+    }
+
+    function sendToAI(text) {
+      google.script.run
+        .withSuccessHandler(res => {
+          if (res.error) {
+            setStatus("分析錯誤：" + res.message);
+            return;
+          }
+          currentData = res.data;
+          renderFields();
+          setStatus(res.reply);
+          speakText(res.reply);
+
+          if (res.isComplete) {
+            // 如果資料齊全，自動存檔
+            saveRecord("自動完成存檔：" + transcriptHistory.join(" / "));
+          }
+        })
+        .withFailureHandler(err => {
+          setStatus("連線失敗：" + err.message);
+        })
+        .parseVoiceInput(text, currentData);
+    }
+
+    function forceSave() {
+      if (transcriptHistory.length === 0 && !currentData.model) {
+        setStatus("目前還沒有任何內容可記錄喔！");
+        return;
+      }
+      setStatus("正在強制寫入現有資料...");
+      saveRecord("手動結束記錄：" + transcriptHistory.join(" / "));
+    }
+
+    function saveRecord(logText) {
+      google.script.run
+        .withSuccessHandler(res => {
+          if (res.success) {
+            setStatus("✅ 已成功寫入 Google 試算表！");
+            resetStateAfterDelay();
+          } else {
+            setStatus("寫入失敗：" + res.message);
+          }
+        })
+        .saveToSheet(currentData, logText);
+    }
+
+    function cancelRecord() {
+      resetState();
+      setStatus("已取消本次紀錄，可隨時開始下一筆。");
+    }
+
+    function resetState() {
+      currentData = { action: "賣掉", model: null, color: null, size: null, qty: null };
+      transcriptHistory = [];
+      document.getElementById('rawLog').innerText = "";
+      renderFields();
+    }
+
+    function resetStateAfterDelay() {
+      setTimeout(() => {
+        resetState();
+      }, 2000);
+    }
+
+    // 初始畫面渲染
+    renderFields();
+  </script>
+</body>
+</html>
