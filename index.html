@@ -2,7 +2,8 @@
 <html lang="zh-TW">
 <head>
   <meta charset="UTF-8">
-  <title>語音銷售記帳</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>大將鞋行 - 語音銷售記帳</title>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -149,12 +150,16 @@
   </div>
 
   <script>
+    // ================= 設定區 =================
+    const GAS_API_URL = '請在這裡貼上你的_APPS_SCRIPT_EXEC_網址';
+    const PASSCODE = '1234'; // 必須與 Code.gs 裡的 PASSCODE 相同
+    // ==========================================
+
     let currentData = { action: "賣掉", model: null, color: null, size: null, qty: null };
     let transcriptHistory = [];
     let isRecognizing = false;
     let recognition = null;
 
-    // 初始化語音辨識 (Chrome / Android Pixel 支援度極佳)
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRecognition) {
       recognition = new SpeechRecognition();
@@ -239,27 +244,38 @@
       });
     }
 
-    function sendToAI(text) {
-      google.script.run
-        .withSuccessHandler(res => {
-          if (res.error) {
-            setStatus("分析錯誤：" + res.message);
-            return;
-          }
-          currentData = res.data;
-          renderFields();
-          setStatus(res.reply);
-          speakText(res.reply);
+    // 使用 text/plain 送出 POST，避開瀏覽器 CORS 預檢請求（GAS 必用技巧）
+    async function callGasApi(payload) {
+      const res = await fetch(https://script.google.com/macros/s/AKfycbysfrS6mSyN90HjPYfwAn1q762sctIOXMJXinwoSi8b1IIKWzsdYc6hCc0ygx05JGf7/exec, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ ...payload, passcode: PASSCODE })
+      });
+      return await res.json();
+    }
 
-          if (res.isComplete) {
-            // 如果資料齊全，自動存檔
-            saveRecord("自動完成存檔：" + transcriptHistory.join(" / "));
-          }
-        })
-        .withFailureHandler(err => {
-          setStatus("連線失敗：" + err.message);
-        })
-        .parseVoiceInput(text, currentData);
+    async function sendToAI(text) {
+      try {
+        const res = await callGasApi({
+          action: 'parse',
+          transcript: text,
+          currentData: currentData
+        });
+        if (res.error) {
+          setStatus("分析錯誤：" + res.message);
+          return;
+        }
+        currentData = res.data;
+        renderFields();
+        setStatus(res.reply);
+        speakText(res.reply);
+
+        if (res.isComplete) {
+          saveRecord("自動完成存檔：" + transcriptHistory.join(" / "));
+        }
+      } catch (err) {
+        setStatus("連線失敗：" + err.message);
+      }
     }
 
     function forceSave() {
@@ -271,17 +287,22 @@
       saveRecord("手動結束記錄：" + transcriptHistory.join(" / "));
     }
 
-    function saveRecord(logText) {
-      google.script.run
-        .withSuccessHandler(res => {
-          if (res.success) {
-            setStatus("✅ 已成功寫入 Google 試算表！");
-            resetStateAfterDelay();
-          } else {
-            setStatus("寫入失敗：" + res.message);
-          }
-        })
-        .saveToSheet(currentData, logText);
+    async function saveRecord(logText) {
+      try {
+        const res = await callGasApi({
+          action: 'save',
+          recordData: currentData,
+          rawLog: logText
+        });
+        if (res.success) {
+          setStatus("✅ 已成功寫入 Google 試算表！");
+          setTimeout(resetState, 2000);
+        } else {
+          setStatus("寫入失敗：" + res.message);
+        }
+      } catch (err) {
+        setStatus("寫入連線失敗：" + err.message);
+      }
     }
 
     function cancelRecord() {
@@ -296,13 +317,6 @@
       renderFields();
     }
 
-    function resetStateAfterDelay() {
-      setTimeout(() => {
-        resetState();
-      }, 2000);
-    }
-
-    // 初始畫面渲染
     renderFields();
   </script>
 </body>
